@@ -162,6 +162,35 @@ impl Request for CreateServer {
 
 `Body` also has `form`, `multipart`, `xml`, `string`, and `stream`. The plugins are `AcceptsJson`, `AlwaysThrowOnErrors`, `HasTimeout`, and `RequiresAuth`, and you can write your own.
 
+### URL parameters
+
+Put user input in the path with a `{name}` placeholder, and return its value from `url_parameters`. Laravel's HTTP client encodes each value as one path segment, so even a whole URL fits in one:
+
+```rust
+use saloon::{Method, Request, UrlParameters};
+
+struct SubmitSitemap {
+    site: String,
+    sitemap: String,
+}
+
+impl Request for SubmitSitemap {
+    fn method(&self) -> Method {
+        Method::PUT
+    }
+
+    fn resolve_endpoint(&self) -> String {
+        "/sites/{site}/sitemaps/{sitemap}".to_owned()
+    }
+
+    fn url_parameters(&self) -> UrlParameters {
+        UrlParameters::from([("site", &self.site), ("sitemap", &self.sitemap)])
+    }
+}
+```
+
+For the site `https://example.com/`, the path starts with `/sites/https%3A%2F%2Fexample.com%2F/sitemaps/`. A `{+name}` placeholder keeps the slashes in its value. A request fails before it's sent when a placeholder has no value, or when a value is empty, `.`, or `..`. An endpoint without `url_parameters` is sent as it is.
+
 ## Authentication
 
 Return an authenticator from `default_auth`, or pass one to `authenticate`: `TokenAuthenticator`, `BasicAuthenticator`, `HeaderAuthenticator`, `QueryAuthenticator`, `MultiAuthenticator`, `NullAuthenticator`, `AccessTokenAuthenticator`, or your own.
@@ -223,7 +252,7 @@ impl Connector for GitHub {
     fn middleware(&self, middleware: &mut MiddlewarePipeline) {
         middleware
             .on_request(|pending| {
-                pending.headers.add("X-Request-Id", "abc");
+                pending.headers.add("X-Tenant", "acme");
                 Ok(())
             })
             .order(PipeOrder::First);
@@ -234,6 +263,8 @@ impl Connector for GitHub {
 ```
 
 For middleware that awaits, implement `RequestMiddleware` or `ResponseMiddleware`, and add it with `request_middleware` or `response_middleware`. Request middleware may answer the request itself with `pending.set_fake_response(..)`.
+
+Request middleware with `PipeOrder::First` runs before the cache is read and the rate limits are counted. All other request middleware runs after that. See [Caching](#caching) for why this matters.
 
 ## Retries
 
@@ -264,6 +295,38 @@ async fn example(github: GitHub) -> Result<()> {
 ```
 
 `handle_retry` also receives the properties of the next try, so it can add a header or another authenticator.
+
+**Retries can repeat a write.** With more than one try, every failed response and every request without a response is tried again, whatever its method, as in Saloon. A timeout or a `500` doesn't prove that the API did nothing, so a retried `POST`, such as an IndexNow submission, may be processed twice. Limiting retries to connection errors and `5xx` responses avoids pointless tries, but only limiting them by method avoids repeated writes:
+
+```rust
+use saloon::{Connector, Error, RequestProperties};
+
+#[derive(Clone)]
+struct SearchConsole;
+
+impl Connector for SearchConsole {
+    fn resolve_base_url(&self) -> String {
+        "https://www.googleapis.com/webmasters/v3".to_owned()
+    }
+
+    fn tries(&self) -> Option<u32> {
+        Some(3)
+    }
+
+    fn handle_retry(&self, error: &Error, _: &mut RequestProperties) -> bool {
+        // No status means that no response arrived...
+        let is_temporary = error.status().is_none_or(|status| status.is_server_error());
+        // GET, HEAD, OPTIONS, PUT, and DELETE, but not POST or PATCH...
+        let is_idempotent = error
+            .pending_request()
+            .is_some_and(|pending| pending.method.is_idempotent());
+
+        is_temporary && is_idempotent
+    }
+}
+```
+
+To never repeat one request, return `Some(1)` from its `tries`.
 
 ## Pagination
 
@@ -361,6 +424,8 @@ impl Cacheable for GetServers {
 
 `response.is_cached()` says where a response came from. For one send, call `invalidate_cache()` to replace the cached response, `disable_caching()` to ignore the cache, or `clear_cache()` to delete the response without sending anything. The default key includes the credentials. If you override `cache_key`, make sure that it tells users apart when their responses differ.
 
+**Middleware that adds credentials must have `PipeOrder::First` on a cached request.** The key is made after the `First` request middleware and before the rest. When other middleware adds a user's token, the key doesn't contain it, and users receive each other's cached responses. An authenticator from `default_auth` or `authenticate` is always part of the key.
+
 ## Rate limits
 
 Return `Some(self)` from `rate_limits`, and implement `HasRateLimits`:
@@ -398,6 +463,8 @@ impl HasRateLimits for GitHub {
 
 A request over a limit fails with `Error::RateLimitReached`, which knows its `retry_after()`. A `429` response also stops later requests, for as long as its `Retry-After` header asks.
 
+Every try counts against the limits. A cached response doesn't. **A mocked response does count**, as in Saloon, so a test can check what happens at a limit.
+
 ## Testing
 
 A `MockClient` answers requests by their type, their connector's type, their URL, or in sequence. Pass it to one send, or use `scope` for everything that the code under test sends:
@@ -432,6 +499,8 @@ mock_client.assert_sent_count(1);
 
 A `Fixture` sends the first request for real and saves its response in `tests/Fixtures/Saloon`, in the same format as Saloon PHP. Later runs read the file. Redact secrets with `sensitive_header`, `sensitive_json_parameter`, and `before_save` before you commit it, and use `MockClient::throw_on_missing_fixtures` where no test may reach the network.
 
+Mocked requests count against [rate limits](#rate-limits), so a test that sends more than a limit allows fails with `Error::RateLimitReached`. The counts are in the store from `resolve_rate_limit_store`. With Laravel's `memory` store, which is the default in tests, each test application starts without any.
+
 To test delays, retries, and sleeping rate limits without waiting, use `laravel::task::fake_sleep()`.
 
 ## Differences from Saloon PHP
@@ -461,8 +530,10 @@ The names and concepts are Saloon's, in `snake_case`. These are the deliberate d
 | Paginators are classes that extend `PagedPaginator` and others | `Paginator::paged`, `offset`, and `cursor`, with your `Pagination` | Rust has no inheritance. `Paginator::custom` replaces overriding `applyPagination`. |
 | `HasStringBody` sends no content type | `Body::string` sends `text/plain` | Set a `Content-Type` header to replace it. |
 | `HasStreamBody` takes any stream | `Body::stream` takes a file's path | A retry can open the file again, but can't rewind a stream. |
+| `resolveEndpoint` returns the finished path | It may have placeholders, which `url_parameters` fills | Laravel's client has them, and encodes the values. |
 | Cache drivers for Flysystem, PSR-16, and Laravel | A `laravel::cache::Repository` | The framework's cache already has drivers. |
 | The default cache key leaves out the method and body | It includes both. A streamed body is only cached with a `cache_key` | Two searches with different bodies must not share a response. |
+| The cache is read before the connector's and request's middleware, even with `PipeOrder::FIRST` | It's read after middleware with `PipeOrder::First` | Otherwise that middleware can't add a user's credentials to the key. |
 | Rate limits are checked before a request and counted after it | One atomic step before the request | Pools and several servers can't overshoot a limit. A request that gets no response counts too. |
 | Rate limits don't use Laravel's `RateLimiter` | They don't use `laravel::rate_limit` either | It refills gradually and allows almost twice the limit in one span, which an API with a fixed span refuses. |
 

@@ -2,11 +2,13 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use laravel::http::Method;
+use laravel::http::{Method, client};
 use url::Url;
 
 use crate::mock::{FakedBy, MockClient, MockResponse};
-use crate::{Authenticator, Body, Config, Connector, Headers, MiddlewarePipeline, Query, Request, Result};
+use crate::{
+    Authenticator, Body, Config, Connector, Error, Headers, MiddlewarePipeline, Query, Request, Result, UrlParameters,
+};
 
 /// Properties for one send, which add to the connector's and request's.
 ///
@@ -57,7 +59,7 @@ impl fmt::Debug for RequestProperties {
 pub struct PendingRequest {
     /// The HTTP method.
     pub method: Method,
-    /// The URL, without [`query`](Self::query).
+    /// The URL, with its placeholders filled in, and without [`query`](Self::query).
     pub url: String,
     /// The headers.
     pub headers: Headers,
@@ -91,7 +93,10 @@ impl PendingRequest {
             .or_else(|| connector.default_auth().map(Arc::from));
         let mut pending = Self {
             method: request.method(),
-            url: join(&connector.resolve_base_url(), &request.resolve_endpoint()),
+            url: fill(
+                join(&connector.resolve_base_url(), &request.resolve_endpoint()),
+                &request.url_parameters(),
+            )?,
             headers: Headers::new(),
             query: Query::new(),
             config: Config::new(),
@@ -239,4 +244,16 @@ pub(crate) fn join(base_url: &str, endpoint: &str) -> String {
         "" if endpoint.is_empty() => base_url.to_owned(),
         endpoint => format!("{base_url}/{endpoint}"),
     }
+}
+
+/// Fill a URL's placeholders with Laravel's client, which only expands them as part of a request.
+fn fill(url: String, parameters: &UrlParameters) -> Result<String> {
+    if parameters.is_empty() {
+        return Ok(url);
+    }
+    let http = client::PendingRequest::new()
+        .get(url)
+        .url_parameters(parameters.iter().collect::<Vec<_>>());
+
+    Ok(http.url().map_err(Error::Invalid)?.into())
 }

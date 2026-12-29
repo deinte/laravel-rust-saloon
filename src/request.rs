@@ -6,7 +6,7 @@ use laravel::http::Method;
 
 use crate::{
     Authenticator, Body, BoxError, Cacheable, Config, Error, HasRateLimits, Headers, MiddlewarePipeline, NullConnector,
-    PendingRequest, Plugin, Query, RequestProperties, Response, Result, SendRequest, SendsRequests as _,
+    PendingRequest, Plugin, Query, RequestProperties, Response, Result, SendRequest, SendsRequests as _, UrlParameters,
 };
 
 /// One endpoint of an API: its method, its path, and the data it sends.
@@ -40,8 +40,41 @@ pub trait Request: Any + Send + Sync {
 
     /// The path, relative to the connector's base URL, or a whole URL to use instead of it.
     ///
-    /// The path is sent as it is, so percent-encode a segment that comes from user input.
+    /// The path is sent as it is. For a segment that comes from user input, use a `{name}` placeholder and give its
+    /// value in [`url_parameters`](Self::url_parameters).
     fn resolve_endpoint(&self) -> String;
+
+    /// Values for the `{name}` placeholders in the endpoint and the connector's base URL.
+    ///
+    /// Laravel's client fills them in, as its
+    /// [`url_parameters`](laravel::http::client::PendingRequest::url_parameters) describes. Each value is encoded as
+    /// one path segment, so it can't change the path. A `{+name}` placeholder keeps the slashes in its value. The
+    /// request fails with [`Error::Invalid`] when a placeholder has no value, or when a segment is empty, `.`, or `..`.
+    ///
+    /// Without any values, braces in the URL are left alone.
+    ///
+    /// ```
+    /// use saloon::{Method, Request, UrlParameters};
+    ///
+    /// struct SubmitSitemap { site: String, sitemap: String }
+    ///
+    /// impl Request for SubmitSitemap {
+    ///     fn method(&self) -> Method {
+    ///         Method::PUT
+    ///     }
+    ///
+    ///     fn resolve_endpoint(&self) -> String {
+    ///         "/sites/{site}/sitemaps/{sitemap}".to_owned()
+    ///     }
+    ///
+    ///     fn url_parameters(&self) -> UrlParameters {
+    ///         UrlParameters::from([("site", &self.site), ("sitemap", &self.sitemap)])
+    ///     }
+    /// }
+    /// ```
+    fn url_parameters(&self) -> UrlParameters {
+        UrlParameters::new()
+    }
 
     /// The request's headers.
     fn default_headers(&self) -> Headers {

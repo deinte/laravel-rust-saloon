@@ -8,7 +8,7 @@ use laravel::task;
 use saloon::{
     AcceptsJson, AlwaysThrowOnErrors, Attachment, Body, BoxError, Connector, CreatesDtoFromResponse, Error, Headers,
     Method, MockClient, MockResponse, MultipartValue, PendingRequest, Plugin, Query, Request, Response, Result,
-    SendsRequests as _, SoloRequest,
+    SendsRequests as _, SoloRequest, UrlParameters,
 };
 use serde_json::json;
 
@@ -140,6 +140,67 @@ fn endpoints_join_the_base_url_with_one_slash_unless_they_are_whole_urls() {
     assert_eq!(url(""), "https://api.test/v1");
     assert_eq!(url("/"), "https://api.test/v1/");
     assert_eq!(url("https://other.test/users"), "https://other.test/users");
+}
+
+/// A request to any endpoint, with values for its placeholders.
+struct Template(&'static str, &'static [(&'static str, &'static str)]);
+
+impl Request for Template {
+    fn method(&self) -> Method {
+        Method::PUT
+    }
+
+    fn resolve_endpoint(&self) -> String {
+        self.0.to_owned()
+    }
+
+    fn url_parameters(&self) -> UrlParameters {
+        self.1.iter().copied().collect()
+    }
+}
+
+#[laravel::test(app = create)]
+async fn url_parameters_are_sent_as_one_encoded_segment_each(_app: Application) -> Result<()> {
+    let http = client::fake();
+    let submit = || {
+        Template(
+            "/sites/{site}/sitemaps/{sitemap}",
+            &[
+                ("site", "https://example.com/"),
+                ("sitemap", "https://example.com/a b.xml?x=1&y=100%#top"),
+            ],
+        )
+    };
+    let url = "https://api.test/v1/sites/https%3A%2F%2Fexample.com%2F/sitemaps/\
+               https%3A%2F%2Fexample.com%2Fa%20b.xml%3Fx%3D1%26y%3D100%25%23top";
+
+    Api.send(submit()).await?;
+    // Query parameters must not encode the path again...
+    Api.send(submit()).with_query("page", 2).await?;
+
+    let [plain, with_query] = http.sent().try_into().unwrap();
+    assert_eq!(plain.url(), url);
+    assert_eq!(with_query.url(), format!("{url}?page=2"));
+    Ok(())
+}
+
+#[test]
+fn placeholders_need_a_usable_value() {
+    let url = |endpoint, parameters| {
+        Api.create_pending_request(Template(endpoint, parameters))
+            .map(|pending| pending.url)
+    };
+
+    assert_eq!(
+        url("/files/{+path}", &[("path", "a/b c")]).unwrap(),
+        "https://api.test/v1/files/a/b%20c"
+    );
+    // Without values, braces aren't placeholders...
+    assert_eq!(url("/files/{path}", &[]).unwrap(), "https://api.test/v1/files/{path}");
+
+    for parameters in [&[("other", "a")], &[("path", "..")], &[("path", "")]] {
+        assert!(matches!(url("/files/{path}", parameters), Err(Error::Invalid(_))));
+    }
 }
 
 #[test]

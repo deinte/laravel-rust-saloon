@@ -42,4 +42,4 @@ pub use self::rate_limit::{AllowedRequests, HasRateLimits, Limit};
 pub use self::request::{CreatesDtoFromResponse, IntoRequest, Request, SoloRequest};
 pub use self::response::Response;
 pub use self::send::{Promise, SendRequest, SendsRequests};
-pub use self::store::{ArrayStore, HeaderName, Headers, ParameterName, Query, StoreKey};
+pub use self::store::{ArrayStore, HeaderName, Headers, ParameterName, Query, StoreKey, UrlParameters};

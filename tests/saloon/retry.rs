@@ -117,6 +117,40 @@ async fn the_callback_decides_whether_to_try_again() {
 }
 
 #[laravel::test]
+async fn retries_may_be_limited_to_idempotent_methods() {
+    struct Write(Method);
+    impl Request for Write {
+        fn method(&self) -> Method {
+            self.0.clone()
+        }
+        fn resolve_endpoint(&self) -> String {
+            "/".to_owned()
+        }
+        fn handle_retry(&self, error: &Error, _properties: &mut RequestProperties) -> bool {
+            error
+                .pending_request()
+                .is_some_and(|pending| pending.method.is_idempotent())
+        }
+    }
+
+    for (method, tries) in [(Method::PUT, 3), (Method::POST, 1)] {
+        let mock_client = failing();
+        let send = Api.send(Write(method)).with_mock_client(&mock_client).tries(3);
+        send.await.unwrap_err();
+        mock_client.assert_sent_count(tries);
+    }
+
+    // The method is also known when no response arrived...
+    for (method, is_retried) in [(Method::PUT, true), (Method::POST, false)] {
+        let mock_client = MockClient::new()
+            .with(MockResponse::fatal("refused"))
+            .with(MockResponse::make("", 200));
+        let sent = Api.send(Write(method)).with_mock_client(&mock_client).tries(2).await;
+        assert_eq!(sent.is_ok(), is_retried);
+    }
+}
+
+#[laravel::test]
 async fn only_failed_requests_are_tried_again() {
     let mock_client = MockClient::new();
 

@@ -52,6 +52,10 @@ pub trait Cacheable {
     ///
     /// The headers include the credentials, so by default each user has their own cached responses. A key of your own
     /// must tell users apart when the response depends on who asks.
+    ///
+    /// The key is made after the [`PipeOrder::First`](crate::PipeOrder::First) request middleware and before the rest.
+    /// Credentials and other values that other middleware adds aren't part of it, so requests that differ only in those
+    /// share a cached response.
     fn cache_key(&self, pending: &PendingRequest) -> Option<String> {
         let _ = pending;
         None

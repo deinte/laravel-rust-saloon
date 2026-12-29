@@ -6,6 +6,7 @@ rust-version = "1.99"
 description = "Build API integrations and SDKs for Laravel Rust with connectors and requests, in the style of Saloon PHP"
 license = "MIT"
 repository = "https://github.com/deinte/laravel-rust-saloon"
+documentation = "https://docs.rs/laravel-rust-saloon"
 readme = "README.md"
 keywords = ["laravel", "saloon", "api", "http", "sdk"]
 categories = ["api-bindings", "web-programming::http-client"]

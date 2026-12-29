@@ -4,8 +4,8 @@ use laravel::Application;
 use laravel::cache::{self, Repository};
 use laravel::http::client;
 use saloon::{
-    Body, Cacheable, Connector, Method, MockClient, MockResponse, PendingRequest, Request, Result, SendsRequests as _,
-    TokenAuthenticator,
+    Body, Cacheable, Connector, Method, MockClient, MockResponse, PendingRequest, PipeOrder, Request, Result,
+    SendsRequests as _, TokenAuthenticator,
 };
 
 use crate::support::{Api, Get, create};
@@ -110,6 +110,35 @@ async fn the_key_tells_requests_apart(_app: Application) -> Result<()> {
     assert_eq!(body(send()).await?, "1");
     assert_eq!(body(send().with_query("page", 2)).await?, "3");
     assert_eq!(body(send().authenticate(TokenAuthenticator::new("a"))).await?, "5");
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn only_first_middleware_changes_the_key(_app: Application) -> Result<()> {
+    let _http = counting();
+    let send = |user: &'static str, order| {
+        Api.send(cached(Method::GET)).with_middleware(|middleware| {
+            let pipe = middleware.on_request(move |pending| pending.authenticate(TokenAuthenticator::new(user)));
+            if let Some(order) = order {
+                pipe.order(order);
+            }
+        })
+    };
+    let first = Some(PipeOrder::First);
+
+    assert_eq!(body(send("a", first)).await?, "1");
+    assert_eq!(body(send("b", first)).await?, "2");
+    assert_eq!(body(send("a", first)).await?, "1");
+
+    // Clearing the cache finds the same key...
+    send("a", first).clear_cache().await?;
+    assert_eq!(body(send("a", first)).await?, "3");
+    assert_eq!(body(send("b", first)).await?, "2");
+
+    // As in Saloon, the cache is read before other middleware, so these users share a response...
+    assert_eq!(body(send("a", None)).await?, "4");
+    assert_eq!(body(send("b", None)).await?, "4");
+    assert_eq!(body(send("b", Some(PipeOrder::Last))).await?, "4");
     Ok(())
 }
 

@@ -22,7 +22,7 @@ pub enum Error {
     /// The response failed, as [`Response::throw`] decides.
     #[error(transparent)]
     Request(Box<RequestError>),
-    /// Laravel's client refused to send the request, such as for an invalid header.
+    /// Laravel's client refused to send the request, such as for an invalid header or a URL placeholder without a value.
     #[error(transparent)]
     Invalid(client::Error),
     /// The base URL and endpoint don't make a valid URL.
@@ -79,6 +79,16 @@ impl Error {
     pub fn response(&self) -> Option<&Response> {
         match self {
             Self::Request(error) => Some(error.response()),
+            _ => None,
+        }
+    }
+
+    /// The request that was sent, when it failed with a response or without one.
+    #[must_use]
+    pub fn pending_request(&self) -> Option<&PendingRequest> {
+        match self {
+            Self::Fatal(error) => Some(error.pending_request()),
+            Self::Request(error) => Some(error.response().pending_request()),
             _ => None,
         }
     }

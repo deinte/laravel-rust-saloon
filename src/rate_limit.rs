@@ -15,6 +15,8 @@ const DEFAULT_RETRY_AFTER: Duration = Duration::from_secs(60);
 /// Limits how many requests are sent. A connector or request implements it and returns `Some(self)` from its
 /// `rate_limits` method.
 ///
+/// Every try counts, and so does a request that a [`MockClient`](crate::MockClient) answers. A cached response doesn't.
+///
 /// ```
 /// use laravel::cache::{self, Repository};
 /// use saloon::{Connector, HasRateLimits, Limit};

@@ -11,7 +11,7 @@ pub trait StoreKey: private::Sealed {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HeaderName;
 
-/// Marks [`Query`], whose names are case-sensitive.
+/// Marks [`Query`] and [`UrlParameters`], whose names are case-sensitive.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ParameterName;
 
@@ -38,6 +38,9 @@ pub type Headers = ArrayStore<HeaderName>;
 
 /// Query parameters, or the fields of a form body.
 pub type Query = ArrayStore<ParameterName>;
+
+/// Values for the `{name}` placeholders of a URL.
+pub type UrlParameters = ArrayStore<ParameterName>;
 
 /// An ordered list of text values by name, which connectors, requests, and middleware add to.
 ///

@@ -83,7 +83,8 @@ impl<F: Fn(Response) -> Result<Response> + Send + Sync + 'static> ResponseMiddle
 /// Where a pipe runs in its pipeline. Pipes without an order run in between, in the order they were added.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PipeOrder {
-    /// Before the pipes without an order.
+    /// Before the pipes without an order. In the request pipeline, this is also before the response cache is read and
+    /// the rate limits are counted, so what these pipes change is part of the cache key.
     First,
     /// After the pipes without an order.
     Last,
@@ -162,8 +163,21 @@ impl MiddlewarePipeline {
         self
     }
 
-    pub(crate) async fn execute_request_pipeline(pending: &mut PendingRequest) -> Result<()> {
-        for middleware in pending.middleware.request.sorted()? {
+    /// Run the request pipes that are ordered [`PipeOrder::First`].
+    pub(crate) async fn execute_first_request_pipes(pending: &mut PendingRequest) -> Result<()> {
+        pending.middleware.request.ensure_unique_names()?;
+        for middleware in pending.middleware.request.ordered(Some(PipeOrder::First)) {
+            middleware.handle(pending).await?;
+        }
+
+        Ok(())
+    }
+
+    /// Run the request pipes after the [first](Self::execute_first_request_pipes) ones.
+    pub(crate) async fn execute_remaining_request_pipes(pending: &mut PendingRequest) -> Result<()> {
+        let request = &pending.middleware.request;
+        let pipes = [request.ordered(None), request.ordered(Some(PipeOrder::Last))];
+        for middleware in pipes.into_iter().flatten() {
             middleware.handle(pending).await?;
         }
 
@@ -249,6 +263,23 @@ impl<T: ?Sized> Pipeline<T> {
     }
 
     fn sorted(&self) -> Result<Vec<Arc<T>>> {
+        self.ensure_unique_names()?;
+
+        Ok([Some(PipeOrder::First), None, Some(PipeOrder::Last)]
+            .into_iter()
+            .flat_map(|order| self.ordered(order))
+            .collect())
+    }
+
+    fn ordered(&self, order: Option<PipeOrder>) -> Vec<Arc<T>> {
+        self.pipes
+            .iter()
+            .filter(|pipe| pipe.order == order)
+            .map(|pipe| Arc::clone(&pipe.callable))
+            .collect()
+    }
+
+    fn ensure_unique_names(&self) -> Result<()> {
         let mut names = HashSet::new();
         if let Some(name) = self
             .pipes
@@ -259,14 +290,7 @@ impl<T: ?Sized> Pipeline<T> {
             return Err(Error::DuplicatePipeName(name.clone()));
         }
 
-        let mut pipes: Vec<_> = self.pipes.iter().collect();
-        pipes.sort_by_key(|pipe| match pipe.order {
-            Some(PipeOrder::First) => 0,
-            None => 1,
-            Some(PipeOrder::Last) => 2,
-        });
-
-        Ok(pipes.into_iter().map(|pipe| Arc::clone(&pipe.callable)).collect())
+        Ok(())
     }
 }
 

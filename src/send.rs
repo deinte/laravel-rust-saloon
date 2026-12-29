@@ -9,6 +9,7 @@ use laravel::task;
 
 use crate::cache::{CacheControl, CacheRecorder};
 use crate::middleware::BoxFuture;
+use crate::mock::FakedBy;
 use crate::rate_limit::RateLimiter;
 use crate::{
     Authenticator, Body, Connector, CreatesDtoFromResponse, Error, IntoRequest, MiddlewarePipeline, MockClient,
@@ -223,7 +224,11 @@ impl<R> SendRequest<R> {
     ///
     /// Fails when neither the request nor its connector is [`Cacheable`](crate::Cacheable), or when the cache does.
     pub async fn clear_cache(self) -> Result<()> {
-        crate::cache::clear(&self.create_pending_request()?).await
+        let mut pending = self.create_pending_request()?;
+        // These pipes may change the key...
+        MiddlewarePipeline::execute_first_request_pipes(&mut pending).await?;
+
+        crate::cache::clear(&pending).await
     }
 
     /// Send the request right away in a task of its own, as [`SendsRequests::send_async`] does.
@@ -359,16 +364,17 @@ impl SendRequest<Arc<dyn Request>> {
 
     async fn attempt(&self) -> Result<Response> {
         let mut pending = self.create_pending_request()?;
+        MiddlewarePipeline::execute_first_request_pipes(&mut pending).await?;
 
         let cache_recorder = CacheRecorder::for_request(&mut pending, self.cache).await?;
-        // A cached response doesn't use up the API's limit...
+        // A cached response doesn't use up the API's limit, but Saloon counts a mocked one as if it were real...
         let rate_limiter = match pending.fake_response {
-            Some(_) => RateLimiter::default(),
-            None => RateLimiter::for_request(&pending)?,
+            Some((_, FakedBy::Cache)) => RateLimiter::default(),
+            _ => RateLimiter::for_request(&pending)?,
         };
         rate_limiter.reserve().await?;
         let fixture = MockClient::determine_mock_response(&mut pending).await?;
-        MiddlewarePipeline::execute_request_pipeline(&mut pending).await?;
+        MiddlewarePipeline::execute_remaining_request_pipes(&mut pending).await?;
         wait(pending.delay.unwrap_or_default()).await;
 
         let response = sender::send(pending).await?;

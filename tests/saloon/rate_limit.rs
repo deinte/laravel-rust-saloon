@@ -4,8 +4,8 @@ use laravel::Application;
 use laravel::cache::{self, Repository};
 use laravel::task;
 use saloon::{
-    Connector, Error, HasRateLimits, Limit, Method, MockClient, MockResponse, RateLimitReachedError, Request, Response,
-    Result, SendsRequests as _,
+    Cacheable, Connector, Error, HasRateLimits, Limit, Method, MockClient, MockResponse, PipeOrder,
+    RateLimitReachedError, Request, Response, Result, SendsRequests as _,
 };
 
 use crate::support::{Get, create};
@@ -245,5 +245,55 @@ async fn a_request_refused_by_its_own_limit_does_not_use_up_its_connectors(_app:
     }
     send(&connector, &mock_client).await?;
     reached(send(&connector, &mock_client).await);
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn mocked_responses_count_and_cached_ones_do_not(_app: Application) -> Result<()> {
+    struct Cached;
+    impl Request for Cached {
+        fn method(&self) -> Method {
+            Method::GET
+        }
+        fn resolve_endpoint(&self) -> String {
+            "/cached".to_owned()
+        }
+        fn caching(&self) -> Option<&dyn Cacheable> {
+            Some(self)
+        }
+    }
+    impl Cacheable for Cached {
+        fn resolve_cache_driver(&self) -> laravel::Result<Repository> {
+            cache::manager().default_store()
+        }
+        fn cache_expiry_in_seconds(&self) -> u64 {
+            60
+        }
+    }
+
+    let (connector, mock_client) = (limited([Limit::allow(2).every_minute()]), ok());
+    let send_cached = || connector.send(Cached).with_mock_client(&mock_client);
+
+    assert!(send_cached().await?.is_mocked());
+    for _ in 0..3 {
+        assert!(send_cached().await?.is_cached());
+    }
+
+    // A response from middleware counts as a mocked one, wherever the middleware runs...
+    connector
+        .send(Get("/"))
+        .with_middleware(|middleware| {
+            middleware
+                .on_request(|pending| {
+                    pending.set_fake_response(MockResponse::make("", 200));
+                    Ok(())
+                })
+                .order(PipeOrder::First);
+        })
+        .await?;
+
+    reached(send(&connector, &mock_client).await);
+    // Even now, a cached response needs no room in the limit...
+    assert!(send_cached().await?.is_cached());
     Ok(())
 }
